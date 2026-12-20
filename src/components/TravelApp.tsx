@@ -54,7 +54,6 @@ interface CurrencyInfo {
   name: string;
   symbol: string;
   rateToPln: number | null;
-  note?: string;
 }
 
 interface PackingItem {
@@ -121,15 +120,22 @@ export default function TravelApp() {
   const [searchingPlaces, setSearchingPlaces] = useState(false);
 
   const [place, setPlace] = useState<PlaceSelection | null>(null);
-  const [loadingDashboard, setLoadingDashboard] = useState(false);
 
-  // Widget states
+  // Per-widget loading states for snappy progressive rendering
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [photosLoading, setPhotosLoading] = useState(false);
+
   const [drivingSide, setDrivingSide] = useState<string | null>(null);
-  const [plugInfo, setPlugInfo] = useState<PlugInfo | null>(null);
   const [currency, setCurrency] = useState<CurrencyInfo | null>(null);
+  const [countryLoading, setCountryLoading] = useState(false);
+
+  const [plugInfo, setPlugInfo] = useState<PlugInfo | null>(null);
+
   const [weather, setWeather] = useState<WeatherDay[]>([]);
+  const [weatherLoading, setWeatherLoading] = useState(false);
+
   const [intel, setIntel] = useState<TravelIntel | null>(null);
+  const [intelLoading, setIntelLoading] = useState(false);
   const [intelSource, setIntelSource] = useState<"gemini" | "fallback" | null>(null);
   const [intelWarning, setIntelWarning] = useState<string | null>(null);
 
@@ -165,7 +171,6 @@ export default function TravelApp() {
     }
   }, []);
 
-  // Close autocomplete on outside click
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
@@ -176,48 +181,34 @@ export default function TravelApp() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Debounced Photon API autocomplete (300ms)
+  // Fast server-side autocomplete via /api/places (Open-Meteo Geocoding + Photon fallback)
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       setSuggestions([]);
       return;
     }
+    // Avoid re-searching when input already matches the selected place label
+    if (place && trimmed === `${place.name}, ${place.country}`) {
+      return;
+    }
     const timer = setTimeout(async () => {
       setSearchingPlaces(true);
       try {
-        const res = await fetch(
-          `https://photon.komoot.io/api/?q=${encodeURIComponent(trimmed)}&limit=5`
-        );
+        const res = await fetch(`/api/places?q=${encodeURIComponent(trimmed)}`);
         if (!res.ok) return;
         const data = await res.json();
-        const mapped: PlaceSelection[] = (data.features || [])
-          .map((f: {
-            properties?: { name?: string; city?: string; country?: string; countrycode?: string };
-            geometry?: { coordinates?: [number, number] };
-          }) => {
-            const p = f.properties || {};
-            const coords = f.geometry?.coordinates || [0, 0];
-            return {
-              name: p.name || p.city || trimmed,
-              country: p.country || "",
-              countryCode: (p.countrycode || "").toUpperCase(),
-              lon: coords[0],
-              lat: coords[1],
-            };
-          })
-          .filter((item: PlaceSelection) => Boolean(item.name && item.country));
-        setSuggestions(mapped);
-        setDropdownOpen(true);
+        setSuggestions(data.places || []);
+        setDropdownOpen((data.places || []).length > 0);
       } catch {
         setSuggestions([]);
       } finally {
         setSearchingPlaces(false);
       }
-    }, 300);
+    }, 250);
 
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, place]);
 
   function buildWeatherSummary(days: WeatherDay[]): string {
     if (days.length === 0) return "Weather unavailable";
@@ -251,36 +242,42 @@ export default function TravelApp() {
     ].join(" | ");
   }
 
-  async function selectPlace(selected: PlaceSelection) {
+  function selectPlace(selected: PlaceSelection) {
     setPlace(selected);
     setQuery(`${selected.name}, ${selected.country}`);
     setDropdownOpen(false);
-    setLoadingDashboard(true);
-    setPhotos([]);
-    setDrivingSide(null);
-    setCurrency(null);
-    setWeather([]);
-    setIntel(null);
-    setIntelWarning(null);
+    setSuggestions([]);
+
+    // Instant local widgets
+    setPlugInfo(getPlugInfo(selected.countryCode));
     setPackingItems([]);
     setPreFlightTasks([]);
     setCheckedKeys({});
+    setIntelWarning(null);
+    setChatMessages([
+      {
+        role: "assistant",
+        content: `Hi! I'm your grounded concierge for ${selected.name}. I can see your live 10-day weather, NBP PLN exchange rate, plugs, and safety status—ask me anything!`,
+      },
+    ]);
 
-    const localPlugs = getPlugInfo(selected.countryCode);
-    setPlugInfo(localPlugs);
-
-    // Fetch all widgets in parallel with graceful per-widget error handling
-    const photosPromise = fetch(`/api/photos?q=${encodeURIComponent(`${selected.name} ${selected.country}`)}`)
+    // Independent progressive loading for every external API
+    setPhotos([]);
+    setPhotosLoading(true);
+    fetch(`/api/photos?q=${encodeURIComponent(`${selected.name} ${selected.country}`)}`)
       .then((r) => (r.ok ? r.json() : { photos: [] }))
       .then((d) => setPhotos(d.photos || []))
-      .catch(() => setPhotos([]));
+      .catch(() => setPhotos([]))
+      .finally(() => setPhotosLoading(false));
 
-    const weatherPromise = fetch(
+    setWeather([]);
+    setWeatherLoading(true);
+    fetch(
       `https://api.open-meteo.com/v1/forecast?latitude=${selected.lat}&longitude=${selected.lon}&daily=weathercode,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=10`
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!d?.daily?.time) return [] as WeatherDay[];
+        if (!d?.daily?.time) return;
         const days: WeatherDay[] = d.daily.time.map((dateStr: string, idx: number) => {
           const dt = new Date(dateStr + "T12:00:00");
           const dayName = idx === 0 ? "Today" : dt.toLocaleDateString("en-US", { weekday: "short" });
@@ -293,57 +290,25 @@ export default function TravelApp() {
           };
         });
         setWeather(days);
-        return days;
       })
-      .catch(() => [] as WeatherDay[]);
+      .catch(() => setWeather([]))
+      .finally(() => setWeatherLoading(false));
 
-    const countryPromise = (async () => {
-      if (!selected.countryCode) return;
-      try {
-        const res = await fetch(
-          `https://restcountries.com/v3.1/alpha/${encodeURIComponent(selected.countryCode)}`
-        );
-        if (!res.ok) return;
-        const arr = await res.json();
-        const info = Array.isArray(arr) ? arr[0] : arr;
-        if (info?.car?.side) {
-          setDrivingSide(info.car.side === "left" ? "Left-hand traffic" : "Right-hand traffic");
-        }
-        if (info?.currencies) {
-          const code = Object.keys(info.currencies)[0];
-          const curObj = info.currencies[code];
-          if (code === "PLN") {
-            setCurrency({ code: "PLN", name: "Polish Złoty", symbol: "zł", rateToPln: 1, note: "Home currency" });
-          } else if (code) {
-            let rate: number | null = null;
-            for (const table of ["a", "b"]) {
-              try {
-                const nbp = await fetch(
-                  `https://api.nbp.pl/api/exchangerates/rates/${table}/${code.toLowerCase()}/?format=json`
-                );
-                if (nbp.ok) {
-                  const nbpData = await nbp.json();
-                  rate = nbpData?.rates?.[0]?.mid ?? null;
-                  if (rate) break;
-                }
-              } catch {
-                // try next table
-              }
-            }
-            setCurrency({
-              code,
-              name: curObj?.name || code,
-              symbol: curObj?.symbol || code,
-              rateToPln: rate,
-            });
-          }
-        }
-      } catch {
-        // graceful per-widget failure
-      }
-    })();
+    setDrivingSide(null);
+    setCurrency(null);
+    setCountryLoading(true);
+    fetch(`/api/country-info?code=${encodeURIComponent(selected.countryCode)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.drivingSide) setDrivingSide(d.drivingSide);
+        if (d?.currency) setCurrency(d.currency);
+      })
+      .catch(() => {})
+      .finally(() => setCountryLoading(false));
 
-    const intelPromise = fetch("/api/travel-intel", {
+    setIntel(null);
+    setIntelLoading(true);
+    fetch("/api/travel-intel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
@@ -359,16 +324,8 @@ export default function TravelApp() {
         setIntelSource(d.source || "fallback");
         setIntelWarning(d.warning || null);
       })
-      .catch(() => {});
-
-    await Promise.allSettled([photosPromise, weatherPromise, countryPromise, intelPromise]);
-    setChatMessages([
-      {
-        role: "assistant",
-        content: `Hi! I'm your grounded concierge for ${selected.name}. I can see your live 10-day weather, NBP PLN exchange rate, plugs, and safety status—ask me anything!`,
-      },
-    ]);
-    setLoadingDashboard(false);
+      .catch(() => {})
+      .finally(() => setIntelLoading(false));
   }
 
   async function runPackingAgent() {
@@ -556,7 +513,7 @@ export default function TravelApp() {
               value={query}
               onFocus={() => suggestions.length > 0 && setDropdownOpen(true)}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Type a city, e.g. New York, Tokyo, Mexico City, Rome..."
+              placeholder="Type any city, e.g. Lisbon, Tokyo, Bangkok, Paris..."
               className="w-full pl-12 pr-12 py-4 rounded-2xl border border-slate-200 bg-white shadow-sm text-base focus:outline-none focus:ring-2 focus:ring-slate-900 transition"
             />
             {searchingPlaces && (
@@ -614,19 +571,8 @@ export default function TravelApp() {
           </div>
         )}
 
-        {/* Skeleton Loader */}
-        {place && loadingDashboard && (
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 animate-pulse">
-            <div className="md:col-span-12 h-64 bg-slate-200/80 rounded-3xl" />
-            <div className="md:col-span-6 h-44 bg-slate-200/80 rounded-3xl" />
-            <div className="md:col-span-3 h-44 bg-slate-200/80 rounded-3xl" />
-            <div className="md:col-span-3 h-44 bg-slate-200/80 rounded-3xl" />
-            <div className="md:col-span-12 h-36 bg-slate-200/80 rounded-3xl" />
-          </div>
-        )}
-
-        {/* BENTO GRID DASHBOARD */}
-        {place && !loadingDashboard && (
+        {/* BENTO GRID DASHBOARD (Progressive rendering!) */}
+        {place && (
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
             {/* 1. HEADER & 3 PHOTOS */}
             <div className="md:col-span-12 bg-white rounded-3xl border border-slate-200/80 shadow-sm p-5 sm:p-6 space-y-4">
@@ -648,7 +594,11 @@ export default function TravelApp() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                {photos.length > 0
+                {photosLoading
+                  ? [0, 1, 2].map((i) => (
+                      <div key={i} className="aspect-[16/10] rounded-2xl bg-slate-200/70 animate-pulse" />
+                    ))
+                  : photos.length > 0
                   ? photos.map((p, idx) => (
                       <div
                         key={idx}
@@ -686,14 +636,22 @@ export default function TravelApp() {
               <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                 <Sparkles className="w-4 h-4 text-amber-500" /> The Place in 3 Bullets
               </div>
-              <ul className="space-y-2.5 text-sm sm:text-base text-slate-700">
-                {(intel?.summaryBullets || []).map((b, i) => (
-                  <li key={i} className="flex items-start gap-2.5">
-                    <span className="w-2 h-2 rounded-full bg-slate-900 mt-2 shrink-0" />
-                    <span>{b}</span>
-                  </li>
-                ))}
-              </ul>
+              {intelLoading ? (
+                <div className="space-y-2.5 animate-pulse">
+                  <div className="h-4 bg-slate-200 rounded-full w-full" />
+                  <div className="h-4 bg-slate-200 rounded-full w-5/6" />
+                  <div className="h-4 bg-slate-200 rounded-full w-4/6" />
+                </div>
+              ) : (
+                <ul className="space-y-2.5 text-sm sm:text-base text-slate-700">
+                  {(intel?.summaryBullets || []).map((b, i) => (
+                    <li key={i} className="flex items-start gap-2.5">
+                      <span className="w-2 h-2 rounded-full bg-slate-900 mt-2 shrink-0" />
+                      <span>{b}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* 3. DRIVING SIDE */}
@@ -701,16 +659,20 @@ export default function TravelApp() {
               <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                 <Car className="w-4 h-4 text-sky-500" /> Driving Side
               </div>
-              <div>
-                <p className="text-xl font-extrabold text-slate-900">
-                  {drivingSide || "Unavailable"}
-                </p>
-                <p className="text-xs text-slate-500 mt-1">
-                  {drivingSide === "Left-hand traffic"
-                    ? "Opposite to Poland — look right first when crossing!"
-                    : "Same side as Poland (drive on the right)."}
-                </p>
-              </div>
+              {countryLoading ? (
+                <div className="h-10 bg-slate-200 rounded-xl animate-pulse" />
+              ) : (
+                <div>
+                  <p className="text-xl font-extrabold text-slate-900">
+                    {drivingSide || "Unavailable"}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {drivingSide === "Left-hand traffic"
+                      ? "Opposite to Poland — look right first when crossing!"
+                      : "Same side as Poland (drive on the right)."}
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* 4. POWER PLUGS */}
@@ -751,7 +713,12 @@ export default function TravelApp() {
               <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                 <Coins className="w-4 h-4 text-emerald-500" /> Currency &amp; PLN Rate
               </div>
-              {currency ? (
+              {countryLoading ? (
+                <div className="space-y-2 animate-pulse">
+                  <div className="h-7 bg-slate-200 rounded-xl w-1/2" />
+                  <div className="h-14 bg-slate-100 rounded-2xl w-full" />
+                </div>
+              ) : currency ? (
                 <div className="space-y-2">
                   <div className="flex items-baseline gap-2">
                     <span className="text-2xl font-extrabold text-slate-900">
@@ -793,7 +760,13 @@ export default function TravelApp() {
                 </span>
                 <span className="text-[11px] text-slate-400">Open-Meteo live</span>
               </div>
-              {weather.length > 0 ? (
+              {weatherLoading ? (
+                <div className="flex gap-2.5 overflow-hidden">
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="min-w-[78px] h-24 rounded-2xl bg-slate-100 animate-pulse" />
+                  ))}
+                </div>
+              ) : weather.length > 0 ? (
                 <div className="flex gap-2.5 overflow-x-auto pb-1">
                   {weather.map((d) => {
                     const meta = weatherCodeToMeta(d.code);
@@ -824,12 +797,21 @@ export default function TravelApp() {
                 <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                   <FileCheck2 className="w-4 h-4 text-indigo-500" /> Documents (PL / EU)
                 </div>
-                <span className="inline-flex px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-extrabold">
-                  {intel?.documents.badge || "Verify before travel"}
-                </span>
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  {intel?.documents.details}
-                </p>
+                {intelLoading ? (
+                  <div className="space-y-2 animate-pulse">
+                    <div className="h-6 bg-slate-200 rounded-full w-1/2" />
+                    <div className="h-12 bg-slate-100 rounded-xl w-full" />
+                  </div>
+                ) : (
+                  <>
+                    <span className="inline-flex px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-extrabold">
+                      {intel?.documents.badge || "Verify before travel"}
+                    </span>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {intel?.documents.details}
+                    </p>
+                  </>
+                )}
               </div>
               <a
                 href="https://www.gov.pl/web/dyplomacja/informacje-dla-podrozujacych"
@@ -846,12 +828,21 @@ export default function TravelApp() {
               <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                 <Syringe className="w-4 h-4 text-teal-500" /> Vaccinations
               </div>
-              <span className="inline-flex px-3 py-1 rounded-full bg-teal-50 text-teal-700 text-xs font-extrabold">
-                {intel?.vaccines.status || "Routine"}
-              </span>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                {intel?.vaccines.details}
-              </p>
+              {intelLoading ? (
+                <div className="space-y-2 animate-pulse">
+                  <div className="h-6 bg-slate-200 rounded-full w-1/2" />
+                  <div className="h-12 bg-slate-100 rounded-xl w-full" />
+                </div>
+              ) : (
+                <>
+                  <span className="inline-flex px-3 py-1 rounded-full bg-teal-50 text-teal-700 text-xs font-extrabold">
+                    {intel?.vaccines.status || "Routine"}
+                  </span>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    {intel?.vaccines.details}
+                  </p>
+                </>
+              )}
             </div>
 
             {/* 9. EMBASSY / MSZ ADVISORY */}
@@ -860,15 +851,24 @@ export default function TravelApp() {
                 <div className="flex items-center gap-2 text-slate-400 text-xs font-bold uppercase tracking-wider">
                   <ShieldAlert className="w-4 h-4 text-rose-500" /> Safety Advisory (MSZ)
                 </div>
-                {intel && (
-                  <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-extrabold ${safetyColor}`}>
-                    <span className={`w-2 h-2 rounded-full ${safetyDot}`} />
-                    Level {intel.safety.level}/4 — {intel.safety.label}
+                {intelLoading ? (
+                  <div className="space-y-2 animate-pulse">
+                    <div className="h-6 bg-slate-200 rounded-full w-2/3" />
+                    <div className="h-12 bg-slate-100 rounded-xl w-full" />
                   </div>
+                ) : (
+                  <>
+                    {intel && (
+                      <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-extrabold ${safetyColor}`}>
+                        <span className={`w-2 h-2 rounded-full ${safetyDot}`} />
+                        Level {intel.safety.level}/4 — {intel.safety.label}
+                      </div>
+                    )}
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      {intel?.safety.description}
+                    </p>
+                  </>
                 )}
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  {intel?.safety.description}
-                </p>
               </div>
               <a
                 href="https://www.gov.pl/web/dyplomacja/informacje-dla-podrozujacych"
@@ -882,15 +882,13 @@ export default function TravelApp() {
 
             {/* AGENT FEATURE #1: SMART PACKING & PRE-FLIGHT AGENT */}
             <div className="md:col-span-6 bg-white rounded-3xl border border-slate-200/80 shadow-sm p-6 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-600">
-                    <Luggage className="w-4 h-4" /> AI Agent 1
-                  </span>
-                  <h3 className="text-lg font-extrabold text-slate-900">
-                    Smart Packing &amp; Pre-Flight Agent
-                  </h3>
-                </div>
+              <div>
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-indigo-600">
+                  <Luggage className="w-4 h-4" /> AI Agent 1
+                </span>
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Smart Packing &amp; Pre-Flight Agent
+                </h3>
               </div>
 
               <p className="text-xs text-slate-500">
@@ -1009,12 +1007,17 @@ export default function TravelApp() {
 
             {/* AGENT FEATURE #2: FIRST 2 HOURS SURVIVAL + GROUNDED CONCIERGE */}
             <div className="md:col-span-6 space-y-5">
-              {/* First 2 Hours Card */}
               <div className="bg-slate-900 text-white rounded-3xl p-6 space-y-3.5 shadow-sm">
                 <div className="flex items-center gap-2 text-amber-300 text-xs font-bold uppercase tracking-wider">
                   <PlaneLanding className="w-4 h-4" /> First 2 Hours After Landing
                 </div>
-                {intel?.firstTwoHours && (
+                {intelLoading ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 animate-pulse">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="h-20 bg-white/10 rounded-2xl" />
+                    ))}
+                  </div>
+                ) : intel?.firstTwoHours ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs leading-relaxed">
                     <div className="bg-white/10 rounded-2xl p-3">
                       <p className="font-bold text-sky-300 mb-1">Internet &amp; eSIM</p>
@@ -1033,10 +1036,9 @@ export default function TravelApp() {
                       <p className="text-slate-200">{intel.firstTwoHours.scamAlert}</p>
                     </div>
                   </div>
-                )}
+                ) : null}
               </div>
 
-              {/* Grounded Concierge Chat */}
               <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm flex flex-col h-80 overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
                   <span className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
@@ -1067,7 +1069,6 @@ export default function TravelApp() {
                   )}
                 </div>
 
-                {/* Quick prompts */}
                 <div className="px-3 pb-2 flex gap-1.5 overflow-x-auto">
                   {quickQuestions.map((q) => (
                     <button
@@ -1111,7 +1112,7 @@ export default function TravelApp() {
 
       <footer className="border-t border-slate-200/80 bg-white py-6 px-4 text-center text-xs text-slate-500 space-y-1">
         <p>
-          Data sources: Photon (OpenStreetMap) • Open-Meteo • REST Countries • NBP API • Unsplash / Wikimedia Commons • Gemini AI
+          Data sources: Open-Meteo • Photon (OpenStreetMap) • REST Countries • NBP API • Unsplash / Wikimedia Commons • Gemini AI
         </p>
         <p className="text-slate-400">
           Disclaimer: Always double-check visa, entry, health, and safety requirements before departure on{" "}

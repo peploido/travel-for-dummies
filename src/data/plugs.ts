@@ -6,8 +6,6 @@ export interface PlugInfo {
   note: string;
 }
 
-// Poland uses Type C and Type E (230V, 50Hz).
-// Type F (Schuko) is also directly compatible with Polish Type C/E plugs.
 const PLUG_MAP: Record<string, PlugInfo> = {
   PL: { types: ["C", "E"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Home standard (Type C / E)." },
   US: { types: ["A", "B"], voltage: "120V", frequency: "60Hz", needsAdapterFromPoland: true, note: "Flat pins. Most phone/laptop chargers handle 120V automatically." },
@@ -41,6 +39,7 @@ const PLUG_MAP: Record<string, PlugInfo> = {
   AT: { types: ["C", "F"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Fully compatible with Polish plugs." },
   CZ: { types: ["C", "E"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Identical to Polish sockets." },
   SK: { types: ["C", "E"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Identical to Polish sockets." },
+  HU: { types: ["C", "F"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Fully compatible with Polish plugs." },
   GR: { types: ["C", "F"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Fully compatible with Polish plugs." },
   HR: { types: ["C", "F"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Fully compatible with Polish plugs." },
   SE: { types: ["C", "F"], voltage: "230V", frequency: "50Hz", needsAdapterFromPoland: false, note: "Fully compatible with Polish plugs." },

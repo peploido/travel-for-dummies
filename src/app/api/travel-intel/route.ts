@@ -96,7 +96,7 @@ Return JSON with:
     required: ["summaryBullets", "documents", "vaccines", "safety", "firstTwoHours"],
   };
 
-  const models = ["gemini-3.8-flash", "gemini-2.5-flash"];
+  const models = ["gemini-3.8-flash"];
   let lastError = "";
 
   for (const model of models) {

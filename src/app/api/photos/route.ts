@@ -16,7 +16,7 @@ export async function GET(req: NextRequest) {
 
   const unsplashKey = (process.env.UNSPLASH_ACCESS_KEY || "").trim();
 
-  // 1. Try Unsplash API if key is configured
+  // 1. Unsplash API if key is set
   if (unsplashKey && unsplashKey !== "your_unsplash_access_key_here") {
     try {
       const res = await fetch(
@@ -28,26 +28,34 @@ export async function GET(req: NextRequest) {
       );
       if (res.ok) {
         const data = await res.json();
-        const photos: PhotoItem[] = (data.results || []).slice(0, 3).map((p: { urls?: { regular?: string }; alt_description?: string; user?: { name?: string } }) => ({
-          url: p.urls?.regular || "",
-          alt: p.alt_description || query,
-          credit: p.user?.name ? `Photo by ${p.user.name} on Unsplash` : "Unsplash",
-        })).filter((p: PhotoItem) => Boolean(p.url));
+        const photos: PhotoItem[] = (data.results || [])
+          .slice(0, 3)
+          .map((p: { urls?: { regular?: string }; alt_description?: string; user?: { name?: string } }) => ({
+            url: p.urls?.regular || "",
+            alt: p.alt_description || query,
+            credit: p.user?.name ? `Photo by ${p.user.name} on Unsplash` : "Unsplash",
+          }))
+          .filter((p: PhotoItem) => Boolean(p.url));
 
         if (photos.length > 0) {
           return NextResponse.json({ photos, source: "unsplash" });
         }
       }
     } catch {
-      // fall through to Wikimedia
+      // fall through
     }
   }
 
-  // 2. Free zero-config fallback: Wikimedia Commons API
+  // 2. Wikimedia Commons API (with required User-Agent header for reliable responses)
   try {
     const wikiRes = await fetch(
-      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query + " skyline OR city OR landmark")}&gsrlimit=8&prop=imageinfo&iiprop=url|mime|dimensions&iiurlwidth=900&format=json&origin=*`,
-      { cache: "no-store" }
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(query)}&gsrlimit=10&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=800&format=json`,
+      {
+        headers: {
+          "User-Agent": "TravelForDummies/2.0 (https://travel-for-dummies-rose.vercel.app/)",
+        },
+        cache: "no-store",
+      }
     );
     if (wikiRes.ok) {
       const data = await wikiRes.json();

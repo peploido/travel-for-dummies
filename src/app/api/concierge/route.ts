@@ -53,7 +53,6 @@ Rules:
 - When discussing money or budgets, convert using the live NBP PLN exchange rate provided in the context.
 - When discussing clothing/outfits, reference the live weather forecast from the context.`;
 
-  // Drop leading assistant messages so Gemini contents always start with a "user" turn
   const firstUserIdx = history.findIndex((m) => m.role === "user");
   const validHistory = firstUserIdx >= 0 ? history.slice(firstUserIdx) : [];
 
@@ -65,7 +64,7 @@ Rules:
     { role: "user", parts: [{ text: message }] },
   ];
 
-  const models = ["gemini-3.8-flash", "gemini-2.5-flash"];
+  const models = ["gemini-3.8-flash"];
   let lastError = "";
 
   for (const model of models) {

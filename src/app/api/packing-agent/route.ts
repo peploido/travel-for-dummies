@@ -136,7 +136,7 @@ Vaccines: ${body.vaccinesSummary}`;
     required: ["packingItems", "preFlightTasks"],
   };
 
-  const models = ["gemini-3.8-flash", "gemini-2.5-flash"];
+  const models = ["gemini-3.8-flash"];
 
   for (const model of models) {
     try {
@@ -173,7 +173,7 @@ Vaccines: ${body.vaccinesSummary}`;
         });
       }
     } catch {
-      // try next model
+      // fall through
     }
   }
 
